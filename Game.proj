@@ -1,0 +1,743 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    ╔══════════════════════════════════════════════════════════════════╗
+    ║                    ⚔️  MSBuild Dungeon  ⚔️                      ║
+    ║                                                                  ║
+    ║  A text adventure written ENTIRELY in MSBuild XML.               ║
+    ║  Zero C#. Zero scripts. Pure build system abuse.                 ║
+    ║                                                                  ║
+    ║  Play:  dotnet msbuild -t:Look     (or -t:N, -t:Fight, etc.)    ║
+    ║         dotnet msbuild -t:Play -p:A=look                        ║
+    ║                                                                  ║
+    ║  Start: dotnet msbuild -t:New                                    ║
+    ╚══════════════════════════════════════════════════════════════════╝
+
+    HOW IT WORKS:
+    - State persisted to .state/ directory (one file per field)
+    - Each command = one MSBuild invocation
+    - Room data stored as ItemGroup metadata
+    - Combat uses System.DateTime.Ticks for pseudo-randomness
+    - Movement re-invokes MSBuild via Exec to display new room
+    - Property functions for all math (Add, Subtract, Multiply, Modulo)
+    - String.Contains() for inventory/kill tracking
+  -->
+
+  <!-- ═══════════════════ GLOBALS ═══════════════════ -->
+  <PropertyGroup>
+    <SD>$(MSBuildProjectDirectory)/.state</SD>
+    <A>look</A>
+    <_NL>%0A</_NL>
+    <!-- ANSI colors -->
+    <_E>%1B</_E>
+    <_RST>$(_E)[0m</_RST>
+    <_BOLD>$(_E)[1m</_BOLD>
+    <_DIM>$(_E)[2m</_DIM>
+    <_RED>$(_E)[31m</_RED>
+    <_GRN>$(_E)[32m</_GRN>
+    <_YLW>$(_E)[33m</_YLW>
+    <_BLU>$(_E)[34m</_BLU>
+    <_MAG>$(_E)[35m</_MAG>
+    <_CYN>$(_E)[36m</_CYN>
+    <_WHT>$(_E)[37m</_WHT>
+  </PropertyGroup>
+
+  <!-- ═══════════════════ MAP DATA ═══════════════════
+       12 rooms across 3 floors: Dungeon, Caves, Tower
+       Some doors are locked (need keys)
+  -->
+  <ItemGroup>
+    <!-- FLOOR 1: DUNGEON -->
+    <Room Include="entrance">
+      <Name>Dungeon Entrance</Name>
+      <Desc>Cold wind howls from the darkness ahead. Torches gutter on moss-covered walls. Water drips somewhere in the distance.</Desc>
+      <N>hallway</N><S></S><E>guard_room</E><W></W>
+      <Mon></Mon><MHP>0</MHP><MATK>0</MATK><MDEF>0</MDEF>
+      <Item></Item><Fx></Fx>
+      <Lock></Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+    <Room Include="guard_room">
+      <Name>Guard Room</Name>
+      <Desc>An abandoned guard post. A rusty iron cage hangs from the ceiling. Bones are scattered on the floor.</Desc>
+      <N></N><S></S><E></E><W>entrance</W>
+      <Mon>Goblin Sentry</Mon><MHP>20</MHP><MATK>6</MATK><MDEF>1</MDEF>
+      <Item>Iron Key</Item><Fx>key_iron</Fx>
+      <Lock></Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+    <Room Include="hallway">
+      <Name>Gloomy Hallway</Name>
+      <Desc>A long corridor lined with faded tapestries. Strange runes pulse with faint blue light on the stone walls.</Desc>
+      <N>great_hall</N><S>entrance</S><E>armory</E><W>crypt</W>
+      <Mon>Skeleton Warrior</Mon><MHP>35</MHP><MATK>9</MATK><MDEF>2</MDEF>
+      <Item></Item><Fx></Fx>
+      <Lock></Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+    <Room Include="armory">
+      <Name>Old Armory</Name>
+      <Desc>Racks of rusted weapons line the walls. Most are useless, but one blade gleams with an otherworldly light...</Desc>
+      <N></N><S></S><E></E><W>hallway</W>
+      <Mon></Mon><MHP>0</MHP><MATK>0</MATK><MDEF>0</MDEF>
+      <Item>Enchanted Sword</Item><Fx>atk7</Fx>
+      <Lock></Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+    <Room Include="crypt">
+      <Name>Ancient Crypt</Name>
+      <Desc>Stone coffins line the walls, their lids cracked and askew. The air reeks of decay. Something stirs in the deepest shadow...</Desc>
+      <N></N><S></S><E>hallway</E><W></W>
+      <Mon>Vampire Lord</Mon><MHP>55</MHP><MATK>14</MATK><MDEF>3</MDEF>
+      <Item>Health Potion</Item><Fx>hp40</Fx>
+      <Lock></Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+
+    <!-- FLOOR 2: CAVES (through locked iron door) -->
+    <Room Include="great_hall">
+      <Name>Great Hall</Name>
+      <Desc>A vast chamber with crumbling pillars. Two passages branch off — one sealed by an iron door, another descending into darkness.</Desc>
+      <N>caves</N><S>hallway</S><E>library</E><W></W>
+      <Mon>Stone Golem</Mon><MHP>65</MHP><MATK>12</MATK><MDEF>5</MDEF>
+      <Item></Item><Fx></Fx>
+      <Lock>key_iron</Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+    <Room Include="library">
+      <Name>Forgotten Library</Name>
+      <Desc>Towering bookshelves sag under the weight of ancient tomes. Dust motes dance in shafts of pale light from cracks above.</Desc>
+      <N></N><S></S><E></E><W>great_hall</W>
+      <Mon></Mon><MHP>0</MHP><MATK>0</MATK><MDEF>0</MDEF>
+      <Item>Spell Scroll</Item><Fx>crit</Fx>
+      <Lock></Lock>
+      <Floor>Dungeon</Floor>
+    </Room>
+    <Room Include="caves">
+      <Name>Crystal Caves</Name>
+      <Desc>Glittering crystals jut from every surface, casting rainbow refractions. The air hums with magical energy.</Desc>
+      <N>underground_lake</N><S>great_hall</S><E>forge</E><W></W>
+      <Mon>Crystal Spider</Mon><MHP>45</MHP><MATK>16</MATK><MDEF>2</MDEF>
+      <Item></Item><Fx></Fx>
+      <Lock></Lock>
+      <Floor>Caves</Floor>
+    </Room>
+    <Room Include="forge">
+      <Name>Dwarven Forge</Name>
+      <Desc>An ancient forge still glows with embers. Masterwork armor sits on a stand, gleaming as if freshly made.</Desc>
+      <N></N><S></S><E></E><W>caves</W>
+      <Mon></Mon><MHP>0</MHP><MATK>0</MATK><MDEF>0</MDEF>
+      <Item>Dwarven Shield</Item><Fx>def5</Fx>
+      <Lock></Lock>
+      <Floor>Caves</Floor>
+    </Room>
+    <Room Include="underground_lake">
+      <Name>Underground Lake</Name>
+      <Desc>A vast subterranean lake stretches into darkness. Bioluminescent fungi cast an eerie green glow. Stairs spiral upward.</Desc>
+      <N>tower_base</N><S>caves</S><E></E><W></W>
+      <Mon>Lake Serpent</Mon><MHP>70</MHP><MATK>18</MATK><MDEF>4</MDEF>
+      <Item>Gold Key</Item><Fx>key_gold</Fx>
+      <Lock></Lock>
+      <Floor>Caves</Floor>
+    </Room>
+
+    <!-- FLOOR 3: TOWER -->
+    <Room Include="tower_base">
+      <Name>Tower Stairway</Name>
+      <Desc>A spiral staircase ascends into a tower. Wind whistles through arrow slits. Above, something massive breathes.</Desc>
+      <N>throne</N><S>underground_lake</S><E></E><W></W>
+      <Mon></Mon><MHP>0</MHP><MATK>0</MATK><MDEF>0</MDEF>
+      <Item>Health Potion</Item><Fx>hp40</Fx>
+      <Lock></Lock>
+      <Floor>Tower</Floor>
+    </Room>
+    <Room Include="throne">
+      <Name>Dragon's Throne</Name>
+      <Desc>The apex of the tower. A colossal dragon coils around a mountain of gold, one eye fixed on you. The Crown of Victory glints atop the hoard.</Desc>
+      <N></N><S>tower_base</S><E>treasure</E><W></W>
+      <Mon>Ancient Dragon</Mon><MHP>120</MHP><MATK>22</MATK><MDEF>6</MDEF>
+      <Item></Item><Fx></Fx>
+      <Lock></Lock>
+      <Floor>Tower</Floor>
+    </Room>
+    <Room Include="treasure">
+      <Name>Treasure Vault</Name>
+      <Desc>Mountains of gold, jewels, and ancient artifacts fill this chamber. At the center, on a pedestal of pure crystal, sits the Crown of Victory.</Desc>
+      <N></N><S></S><E></E><W>throne</W>
+      <Mon></Mon><MHP>0</MHP><MATK>0</MATK><MDEF>0</MDEF>
+      <Item>Crown of Victory</Item><Fx>win</Fx>
+      <Lock>key_gold</Lock>
+      <Floor>Tower</Floor>
+    </Room>
+  </ItemGroup>
+
+  <!-- ═══════════════════ NEW GAME ═══════════════════ -->
+  <Target Name="New">
+    <MakeDir Directories="$(SD)" />
+    <WriteLinesToFile File="$(SD)/room" Lines="entrance" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/hp" Lines="120" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/maxhp" Lines="120" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/atk" Lines="10" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/def" Lines="0" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/xp" Lines="0" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/lvl" Lines="1" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/inv" Lines="_" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/kills" Lines="_" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/turns" Lines="0" Overwrite="true" />
+    <WriteLinesToFile File="$(SD)/keys" Lines="_" Overwrite="true" />
+    <ItemGroup><_OldMHP Include="$(SD)/mhp_*" /></ItemGroup>
+    <Delete Files="@(_OldMHP)" />
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ╔═══════════════════════════════════════════╗$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)$(_BOLD)$(_YLW)          ⚔️  MSBuild Dungeon  ⚔️          $(_RST)$(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ╠═══════════════════════════════════════════╣$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)                                           $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  A dungeon crawler built entirely in      $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  MSBuild XML. No C#. No scripts.           $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  Just pure build system abuse.             $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)                                           $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  $(_DIM)dotnet msbuild -t:Look$(_RST)                $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  $(_DIM)dotnet msbuild -t:Help$(_RST)                $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)                                           $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ╚═══════════════════════════════════════════╝$(_RST)" />
+    <Message Importance="high" Text=" " />
+  </Target>
+
+  <!-- ═══════════════════ LOAD STATE ═══════════════════ -->
+  <Target Name="_L">
+    <PropertyGroup>
+      <_OK>false</_OK>
+      <_OK Condition="Exists('$(SD)/room')">true</_OK>
+    </PropertyGroup>
+    <ReadLinesFromFile File="$(SD)/room" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="CR" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/hp" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="HP" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/maxhp" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="MaxHP" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/atk" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="ATK" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/def" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="DEF" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/xp" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="XP" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/lvl" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="LVL" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/inv" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="Inv" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/kills" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="Kills" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/turns" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="Turns" /></ReadLinesFromFile>
+    <ReadLinesFromFile File="$(SD)/keys" Condition="$(_OK)=='true'"><Output TaskParameter="Lines" PropertyName="Keys" /></ReadLinesFromFile>
+  </Target>
+
+  <!-- ═══════════════════ RESOLVE ROOM ═══════════════════ -->
+  <Target Name="_R" DependsOnTargets="_L">
+    <ItemGroup>
+      <_Rm Include="@(Room)" Condition="'%(Identity)' == '$(CR)'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <RN>@(_Rm->'%(Name)')</RN>
+      <RD>@(_Rm->'%(Desc)')</RD>
+      <EN>@(_Rm->'%(N)')</EN>
+      <ES>@(_Rm->'%(S)')</ES>
+      <EE>@(_Rm->'%(E)')</EE>
+      <EW>@(_Rm->'%(W)')</EW>
+      <RM>@(_Rm->'%(Mon)')</RM>
+      <RMHP>@(_Rm->'%(MHP)')</RMHP>
+      <RMATK>@(_Rm->'%(MATK)')</RMATK>
+      <RMDEF>@(_Rm->'%(MDEF)')</RMDEF>
+      <RI>@(_Rm->'%(Item)')</RI>
+      <RFx>@(_Rm->'%(Fx)')</RFx>
+      <RLock>@(_Rm->'%(Lock)')</RLock>
+      <RFloor>@(_Rm->'%(Floor)')</RFloor>
+
+      <_HasMHP>false</_HasMHP>
+      <_HasMHP Condition="Exists('$(SD)/mhp_$(CR)')">true</_HasMHP>
+    </PropertyGroup>
+
+    <ReadLinesFromFile File="$(SD)/mhp_$(CR)" Condition="$(_HasMHP)=='true'">
+      <Output TaskParameter="Lines" PropertyName="RMHP" />
+    </ReadLinesFromFile>
+
+    <PropertyGroup>
+      <MonAlive Condition="'$(RM)' != '' And !$(Kills.Contains('$(CR)'))">true</MonAlive>
+      <MonAlive Condition="'$(RM)' == '' Or $(Kills.Contains('$(CR)'))">false</MonAlive>
+      <ItemHere Condition="'$(RI)' != '' And !$(Inv.Contains('$(CR)'))">true</ItemHere>
+      <ItemHere Condition="'$(RI)' == '' Or $(Inv.Contains('$(CR)'))">false</ItemHere>
+
+      <!-- Exit display with locked indicators -->
+      <Exits></Exits>
+      <Exits Condition="'$(EN)' != ''">$(Exits) [N]orth</Exits>
+      <Exits Condition="'$(ES)' != ''">$(Exits) [S]outh</Exits>
+      <Exits Condition="'$(EE)' != ''">$(Exits) [E]ast</Exits>
+      <Exits Condition="'$(EW)' != ''">$(Exits) [W]est</Exits>
+
+      <!-- Equipment bonuses -->
+      <AtkB>0</AtkB>
+      <AtkB Condition="$(Inv.Contains('armory'))">7</AtkB>
+      <DefB>0</DefB>
+      <DefB Condition="$(Inv.Contains('forge'))">5</DefB>
+      <HasCrit>false</HasCrit>
+      <HasCrit Condition="$(Inv.Contains('library'))">true</HasCrit>
+      <TotATK>$([MSBuild]::Add($(ATK), $(AtkB)))</TotATK>
+      <TotDEF>$([MSBuild]::Add($(DEF), $(DefB)))</TotDEF>
+
+      <Dead>false</Dead>
+      <Dead Condition="$(HP) &lt;= 0">true</Dead>
+
+      <Turns>$([MSBuild]::Add($(Turns), 1))</Turns>
+
+      <!-- Kill count for stats -->
+      <_KC>0</_KC>
+      <_KC Condition="$(Kills.Contains('guard_room'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+      <_KC Condition="$(Kills.Contains('hallway'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+      <_KC Condition="$(Kills.Contains('crypt'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+      <_KC Condition="$(Kills.Contains('great_hall'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+      <_KC Condition="$(Kills.Contains('caves'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+      <_KC Condition="$(Kills.Contains('underground_lake'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+      <_KC Condition="$(Kills.Contains('throne'))">$([MSBuild]::Add($(_KC), 1))</_KC>
+    </PropertyGroup>
+  </Target>
+
+  <!-- ═══════════════════ NO SAVE GUARD ═══════════════════ -->
+  <Target Name="_NoSave" DependsOnTargets="_L">
+    <Message Importance="high" Condition="$(_OK) != 'true'"
+             Text="$(_RED)  No save found. Run: dotnet msbuild -t:New$(_RST)" />
+  </Target>
+
+  <!-- ═══════════════════ PLAY (dispatch) ═══════════════════ -->
+  <Target Name="Play" DependsOnTargets="_R">
+    <Message Importance="high" Condition="$(_OK) != 'true'" Text="$(_RED)  No save! Run: dotnet msbuild -t:New$(_RST)" />
+    <CallTarget Condition="$(_OK) == 'true'" Targets="_Do" />
+  </Target>
+
+  <Target Name="_Do">
+    <CallTarget Targets="_Dead" Condition="$(Dead) == 'true'" />
+    <CallTarget Targets="_Look" Condition="'$(A)' == 'look' And $(Dead) != 'true'" />
+    <CallTarget Targets="_Go" Condition="('$(A)' == 'north' Or '$(A)' == 'south' Or '$(A)' == 'east' Or '$(A)' == 'west' Or '$(A)' == 'n' Or '$(A)' == 's' Or '$(A)' == 'e' Or '$(A)' == 'w') And $(Dead) != 'true'" />
+    <CallTarget Targets="_Fight" Condition="('$(A)' == 'fight' Or '$(A)' == 'f') And $(Dead) != 'true'" />
+    <CallTarget Targets="_Rest" Condition="('$(A)' == 'rest' Or '$(A)' == 'r') And $(Dead) != 'true'" />
+    <CallTarget Targets="_Take" Condition="('$(A)' == 'take' Or '$(A)' == 't') And $(Dead) != 'true'" />
+    <CallTarget Targets="_Stat" Condition="('$(A)' == 'status' Or '$(A)' == 'i') And $(Dead) != 'true'" />
+    <CallTarget Targets="_ShowMap" Condition="('$(A)' == 'map' Or '$(A)' == 'm') And $(Dead) != 'true'" />
+    <CallTarget Targets="_ShowHelp" Condition="('$(A)' == 'help' Or '$(A)' == 'h') And $(Dead) != 'true'" />
+  </Target>
+
+  <!-- ═══ DIRECT TARGETS (pure MSBuild, no scripts!) ═══ -->
+  <!-- Each just re-invokes via Exec with the right A= property -->
+  <Target Name="Look"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=look -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="L" DependsOnTargets="Look" />
+
+  <Target Name="North"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=north -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="N" DependsOnTargets="North" />
+
+  <Target Name="South"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=south -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="S" DependsOnTargets="South" />
+
+  <Target Name="East"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=east -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="E" DependsOnTargets="East" />
+
+  <Target Name="West"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=west -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="W" DependsOnTargets="West" />
+
+  <Target Name="Fight"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=fight -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="F" DependsOnTargets="Fight" />
+
+  <Target Name="Rest"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=rest -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="R" DependsOnTargets="Rest" />
+
+  <Target Name="Take"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=take -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="T" DependsOnTargets="Take" />
+
+  <Target Name="Status"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=status -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="I" DependsOnTargets="Status" />
+
+  <Target Name="Map"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=map -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="M" DependsOnTargets="Map" />
+
+  <Target Name="Help"><Exec Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=help -nologo -v:minimal 2&gt;/dev/null" StandardOutputImportance="High" /></Target>
+  <Target Name="H" DependsOnTargets="Help" />
+
+  <!-- ═══════════════════ LOOK ═══════════════════ -->
+  <Target Name="_Look">
+    <PropertyGroup>
+      <_FloorIcon Condition="'$(RFloor)' == 'Dungeon'">🏚️</_FloorIcon>
+      <_FloorIcon Condition="'$(RFloor)' == 'Caves'">🕳️</_FloorIcon>
+      <_FloorIcon Condition="'$(RFloor)' == 'Tower'">🗼</_FloorIcon>
+    </PropertyGroup>
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ┌─────────────────────────────────────────────────┐$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  $(_BOLD)📍 $(RN)$(_RST)  $(_DIM)[$(_FloorIcon) $(RFloor)]$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  └─────────────────────────────────────────────────┘$(_RST)" />
+    <Message Importance="high" Text="  $(RD)" />
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="  $(_BOLD)🚪 Exits:$(_RST)$(Exits)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true'"
+             Text="  $(_RED)$(_BOLD)👹 $(RM)$(_RST)$(_RED) blocks your path!$(_RST) $(_DIM)(HP:$(RMHP) ATK:$(RMATK) DEF:$(RMDEF))$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true'"
+             Text="  $(_YLW)✨ You see: $(_BOLD)$(RI)$(_RST)" />
+    <Message Importance="high" Condition="'$(RLock)' != '' And !$(Keys.Contains('$(RLock)'))"
+             Text="  $(_DIM)🔒 A locked passage requires a key...$(_RST)" />
+    <Message Importance="high" Text="  $(_DIM)─────────────────────────────────────────────────$(_RST)" />
+    <Message Importance="high" Text="  $(_RED)❤️ $(HP)/$(MaxHP)$(_RST)  $(_YLW)⚔️ $(TotATK)$(_RST)  $(_BLU)🛡️ $(TotDEF)$(_RST)  $(_MAG)⭐$(XP)xp$(_RST)  $(_DIM)Lv$(LVL) Turn $(Turns)$(_RST)" />
+    <Message Importance="high" Text=" " />
+    <WriteLinesToFile File="$(SD)/turns" Lines="$(Turns)" Overwrite="true" />
+  </Target>
+
+  <!-- ═══════════════════ MOVEMENT ═══════════════════ -->
+  <Target Name="_Go">
+    <PropertyGroup>
+      <_Dir>$(A)</_Dir>
+      <_Dir Condition="'$(A)' == 'n'">north</_Dir>
+      <_Dir Condition="'$(A)' == 's'">south</_Dir>
+      <_Dir Condition="'$(A)' == 'e'">east</_Dir>
+      <_Dir Condition="'$(A)' == 'w'">west</_Dir>
+      <_Tgt Condition="'$(_Dir)' == 'north'">$(EN)</_Tgt>
+      <_Tgt Condition="'$(_Dir)' == 'south'">$(ES)</_Tgt>
+      <_Tgt Condition="'$(_Dir)' == 'east'">$(EE)</_Tgt>
+      <_Tgt Condition="'$(_Dir)' == 'west'">$(EW)</_Tgt>
+    </PropertyGroup>
+
+    <!-- Check target room for locks -->
+    <ItemGroup>
+      <_TgtRm Include="@(Room)" Condition="'%(Identity)' == '$(_Tgt)'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_TgtLock>@(_TgtRm->'%(Lock)')</_TgtLock>
+      <_Locked>false</_Locked>
+      <_Locked Condition="'$(_TgtLock)' != '' And !$(Keys.Contains('$(_TgtLock)'))">true</_Locked>
+    </PropertyGroup>
+
+    <Message Importance="high" Condition="$(MonAlive) == 'true'"
+             Text="  $(_RED)⛔ $(RM) blocks your path!$(_RST) $(_DIM)(dotnet msbuild -t:Fight)$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) != 'true' And '$(_Tgt)' == ''"
+             Text="  $(_DIM)🧱 Can't go $(_Dir). Solid wall.$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) != 'true' And '$(_Tgt)' != '' And $(_Locked) == 'true'"
+             Text="  $(_YLW)🔒 The door is locked. You need a key.$(_RST)" />
+
+    <WriteLinesToFile Condition="$(MonAlive) != 'true' And '$(_Tgt)' != '' And $(_Locked) != 'true'"
+                      File="$(SD)/room" Lines="$(_Tgt)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(MonAlive) != 'true' And '$(_Tgt)' != '' And $(_Locked) != 'true'"
+                      File="$(SD)/turns" Lines="$(Turns)" Overwrite="true" />
+    <Message Importance="high" Condition="$(MonAlive) != 'true' And '$(_Tgt)' != '' And $(_Locked) != 'true'"
+             Text="  $(_GRN)🚶 You head $(_Dir)...$(_RST)" />
+    <Exec Condition="$(MonAlive) != 'true' And '$(_Tgt)' != '' And $(_Locked) != 'true'"
+          Command="dotnet msbuild &quot;$(MSBuildProjectFullPath)&quot; -t:Play -p:A=look -nologo -v:minimal 2&gt;/dev/null"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          StandardOutputImportance="High" />
+  </Target>
+
+  <!-- ═══════════════════ FIGHT ═══════════════════ -->
+  <Target Name="_Fight">
+    <Message Importance="high" Condition="$(MonAlive) != 'true'" Text="  $(_DIM)🕊️  Nothing to fight here.$(_RST)" />
+
+    <PropertyGroup Condition="$(MonAlive) == 'true'">
+      <_T>$([System.DateTime]::Now.Ticks.ToString())</_T>
+      <_R1>$([System.Convert]::ToInt32($(_T.Substring($([MSBuild]::Subtract($(_T.Length), 4)), 3))))</_R1>
+      <_R2>$([System.Convert]::ToInt32($(_T.Substring($([MSBuild]::Subtract($(_T.Length), 7)), 3))))</_R2>
+      <_R3>$([System.Convert]::ToInt32($(_T.Substring($([MSBuild]::Subtract($(_T.Length), 2)), 2))))</_R3>
+
+      <!-- Player damage (base + variance), reduced by monster DEF -->
+      <_RawPDmg>$([MSBuild]::Add($([MSBuild]::Modulo($(_R1), $(TotATK))), 1))</_RawPDmg>
+      <!-- Critical hit check (if player has Spell Scroll) -->
+      <_IsCrit>false</_IsCrit>
+      <_IsCrit Condition="$(HasCrit) == 'true' And $([MSBuild]::Modulo($(_R3), 4)) == '0'">true</_IsCrit>
+      <_CritMul Condition="$(_IsCrit) == 'true'">2</_CritMul>
+      <_CritMul Condition="$(_IsCrit) != 'true'">1</_CritMul>
+      <_PreDefPDmg>$([MSBuild]::Multiply($(_RawPDmg), $(_CritMul)))</_PreDefPDmg>
+      <_PDmg>$([MSBuild]::Subtract($(_PreDefPDmg), $(RMDEF)))</_PDmg>
+      <_PDmg Condition="$(_PDmg) &lt; 1">1</_PDmg>
+
+      <!-- Monster damage, reduced by player DEF -->
+      <_RawMDmg>$([MSBuild]::Add($([MSBuild]::Modulo($(_R2), $(RMATK))), 1))</_RawMDmg>
+      <!-- Dodge check: ~15% chance -->
+      <_Dodged>false</_Dodged>
+      <_Dodged Condition="$([MSBuild]::Modulo($(_R3), 7)) == '0'">true</_Dodged>
+      <_MDmg Condition="$(_Dodged) != 'true'">$([MSBuild]::Subtract($(_RawMDmg), $(TotDEF)))</_MDmg>
+      <_MDmg Condition="$(_Dodged) == 'true'">0</_MDmg>
+      <_MDmg Condition="$(_MDmg) &lt; 0 And $(_Dodged) != 'true'">0</_MDmg>
+
+      <_NewMHP>$([MSBuild]::Subtract($(RMHP), $(_PDmg)))</_NewMHP>
+      <_NewHP>$([MSBuild]::Subtract($(HP), $(_MDmg)))</_NewHP>
+    </PropertyGroup>
+
+    <!-- Combat display -->
+    <Message Importance="high" Condition="$(MonAlive) == 'true'" Text=" " />
+    <Message Importance="high" Condition="$(MonAlive) == 'true'"
+             Text="  $(_BOLD)$(_RED)⚔️  COMBAT vs $(RM)!$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_IsCrit) == 'true'"
+             Text="  $(_YLW)$(_BOLD)💥 CRITICAL HIT!$(_RST) $(_GRN)You deal $(_PDmg) damage!$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_IsCrit) != 'true'"
+             Text="  $(_GRN)➡️  You deal $(_PDmg) damage.$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_Dodged) == 'true'"
+             Text="  $(_CYN)🌀 You dodge the attack!$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_Dodged) != 'true' And $(_MDmg) == '0'"
+             Text="  $(_BLU)🛡️ Your armor absorbs the blow!$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_Dodged) != 'true' And $(_MDmg) != '0'"
+             Text="  $(_RED)⬅️  $(RM) hits you for $(_MDmg).$(_RST)" />
+
+    <!-- Monster survives -->
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewMHP) &gt; 0"
+             Text="  $(_DIM)$(RM): $(_NewMHP) HP remaining$(_RST)" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true' And $(_NewMHP) &gt; 0"
+                      File="$(SD)/mhp_$(CR)" Lines="$(_NewMHP)" Overwrite="true" />
+
+    <!-- Monster dies -->
+    <PropertyGroup Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0">
+      <_NewKills>$(Kills)$(CR).</_NewKills>
+      <_XPGain>$([MSBuild]::Multiply($(RMATK), 5))</_XPGain>
+      <_NewXP>$([MSBuild]::Add($(XP), $(_XPGain)))</_NewXP>
+    </PropertyGroup>
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0"
+             Text="  $(_GRN)$(_BOLD)💀 $(RM) is slain!$(_RST) $(_MAG)+$(_XPGain) XP$(_RST)" />
+    <Delete Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0" Files="$(SD)/mhp_$(CR)" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0"
+                      File="$(SD)/kills" Lines="$(_NewKills)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0"
+                      File="$(SD)/xp" Lines="$(_NewXP)" Overwrite="true" />
+
+    <!-- Level up every 40 XP -->
+    <PropertyGroup Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0">
+      <_LvlCheck>$([MSBuild]::Modulo($(_NewXP), 40))</_LvlCheck>
+      <_NewLVL Condition="$(_LvlCheck) == '0'">$([MSBuild]::Add($(LVL), 1))</_NewLVL>
+      <_NewATK Condition="$(_LvlCheck) == '0'">$([MSBuild]::Add($(ATK), 2))</_NewATK>
+      <_NewMaxHP Condition="$(_LvlCheck) == '0'">$([MSBuild]::Add($(MaxHP), 15))</_NewMaxHP>
+    </PropertyGroup>
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0 And $(_LvlCheck) == '0'"
+             Text="  $(_YLW)$(_BOLD)🎉 LEVEL UP! Lv$(_NewLVL)$(_RST) $(_DIM)ATK +2, MaxHP +15$(_RST)" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0 And $(_LvlCheck) == '0'"
+                      File="$(SD)/atk" Lines="$(_NewATK)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0 And $(_LvlCheck) == '0'"
+                      File="$(SD)/maxhp" Lines="$(_NewMaxHP)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true' And $(_NewMHP) &lt;= 0 And $(_LvlCheck) == '0'"
+                      File="$(SD)/lvl" Lines="$(_NewLVL)" Overwrite="true" />
+
+    <!-- Save player HP and turns -->
+    <Message Importance="high" Condition="$(MonAlive) == 'true'"
+             Text="  $(_DIM)───$(_RST) $(_RED)❤️ $(_NewHP)/$(MaxHP)$(_RST)" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true'" File="$(SD)/hp" Lines="$(_NewHP)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(MonAlive) == 'true'" File="$(SD)/turns" Lines="$(Turns)" Overwrite="true" />
+
+    <!-- Player dies -->
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewHP) &lt;= 0" Text=" " />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewHP) &lt;= 0"
+             Text="  $(_RED)$(_BOLD)☠️  YOU HAVE FALLEN$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewHP) &lt;= 0"
+             Text="  $(_DIM)The dungeon claims another victim...$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(_NewHP) &lt;= 0"
+             Text="  $(_DIM)dotnet msbuild -t:New$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true'" Text=" " />
+  </Target>
+
+  <!-- ═══════════════════ REST ═══════════════════ -->
+  <Target Name="_Rest">
+    <Message Importance="high" Condition="$(MonAlive) == 'true'"
+             Text="  $(_RED)⚠️  Can't rest with $(RM) lurking!$(_RST)" />
+    <PropertyGroup Condition="$(MonAlive) != 'true'">
+      <_Heal>30</_Heal>
+      <_NewHP>$([MSBuild]::Add($(HP), $(_Heal)))</_NewHP>
+      <_FinalHP Condition="$(_NewHP) &gt; $(MaxHP)">$(MaxHP)</_FinalHP>
+      <_FinalHP Condition="$(_NewHP) &lt;= $(MaxHP)">$(_NewHP)</_FinalHP>
+    </PropertyGroup>
+    <Message Importance="high" Condition="$(MonAlive) != 'true'"
+             Text="  $(_GRN)💤 You rest and recover $(_Heal) HP.$(_RST) $(_RED)❤️ $(_FinalHP)/$(MaxHP)$(_RST)" />
+    <WriteLinesToFile Condition="$(MonAlive) != 'true'" File="$(SD)/hp" Lines="$(_FinalHP)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(MonAlive) != 'true'" File="$(SD)/turns" Lines="$(Turns)" Overwrite="true" />
+  </Target>
+
+  <!-- ═══════════════════ TAKE ═══════════════════ -->
+  <Target Name="_Take">
+    <Message Importance="high" Condition="$(ItemHere) != 'true'" Text="  $(_DIM)🤷 Nothing to take here.$(_RST)" />
+    <Message Importance="high" Condition="$(MonAlive) == 'true' And $(ItemHere) == 'true'"
+             Text="  $(_RED)⚠️  Defeat $(RM) first!$(_RST)" />
+
+    <PropertyGroup Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true'">
+      <_NewInv>$(Inv)$(CR).</_NewInv>
+    </PropertyGroup>
+
+    <!-- Sword: +7 ATK -->
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'atk7'"
+             Text="  $(_YLW)$(_BOLD)🗡️  Enchanted Sword equipped!$(_RST) $(_GRN)+7 ATK$(_RST)" />
+
+    <!-- Shield: +5 DEF -->
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'def5'"
+             Text="  $(_BLU)$(_BOLD)🛡️  Dwarven Shield equipped!$(_RST) $(_GRN)+5 DEF$(_RST)" />
+
+    <!-- Spell Scroll: crit chance -->
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'crit'"
+             Text="  $(_MAG)$(_BOLD)📜 Spell Scroll learned!$(_RST) $(_GRN)25%% critical hit chance$(_RST)" />
+
+    <!-- Potion: +40 HP -->
+    <PropertyGroup Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'hp40'">
+      <_PotHP>$([MSBuild]::Add($(HP), 40))</_PotHP>
+      <_FinalHP Condition="$(_PotHP) &gt; $(MaxHP)">$(MaxHP)</_FinalHP>
+      <_FinalHP Condition="$(_PotHP) &lt;= $(MaxHP)">$(_PotHP)</_FinalHP>
+    </PropertyGroup>
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'hp40'"
+             Text="  $(_GRN)$(_BOLD)🧪 Health Potion!$(_RST) $(_GRN)+40 HP$(_RST) $(_RED)❤️ $(_FinalHP)/$(MaxHP)$(_RST)" />
+    <WriteLinesToFile Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'hp40'"
+                      File="$(SD)/hp" Lines="$(_FinalHP)" Overwrite="true" />
+
+    <!-- Keys -->
+    <PropertyGroup Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And $(RFx.StartsWith('key_'))">
+      <_NewKeys>$(Keys)$(RFx).</_NewKeys>
+    </PropertyGroup>
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'key_iron'"
+             Text="  $(_YLW)$(_BOLD)🔑 Iron Key obtained!$(_RST) $(_DIM)Opens iron doors...$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'key_gold'"
+             Text="  $(_YLW)$(_BOLD)🔑 Gold Key obtained!$(_RST) $(_DIM)Opens golden doors...$(_RST)" />
+    <WriteLinesToFile Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And $(RFx.StartsWith('key_'))"
+                      File="$(SD)/keys" Lines="$(_NewKeys)" Overwrite="true" />
+
+    <!-- Crown: victory! -->
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'" Text=" " />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ╔═══════════════════════════════════════════════════╗$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)                                                   $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)       $(_BOLD)$(_YLW)🏆  V I C T O R Y  🏆$(_RST)              $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)                                                   $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)   You claimed the $(_BOLD)Crown of Victory$(_RST)!             $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)   The dungeon is conquered.                      $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)                                                   $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)   $(_DIM)Turns: $(Turns)  |  Level: $(LVL)  |  Kills: $(_KC)$(_RST)      $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ║$(_RST)                                                   $(_BOLD)$(_YLW)║$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'"
+             Text="$(_BOLD)$(_YLW)  ╚═══════════════════════════════════════════════════╝$(_RST)" />
+    <Message Importance="high" Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true' And '$(RFx)' == 'win'" Text=" " />
+
+    <WriteLinesToFile Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true'"
+                      File="$(SD)/inv" Lines="$(_NewInv)" Overwrite="true" />
+    <WriteLinesToFile Condition="$(ItemHere) == 'true' And $(MonAlive) != 'true'"
+                      File="$(SD)/turns" Lines="$(Turns)" Overwrite="true" />
+  </Target>
+
+  <!-- ═══════════════════ STATUS ═══════════════════ -->
+  <Target Name="_Stat">
+    <PropertyGroup>
+      <_SwordSt Condition="$(Inv.Contains('armory'))">$(_GRN)equipped$(_RST)</_SwordSt>
+      <_SwordSt Condition="!$(Inv.Contains('armory'))">$(_DIM)—$(_RST)</_SwordSt>
+      <_ShieldSt Condition="$(Inv.Contains('forge'))">$(_GRN)equipped$(_RST)</_ShieldSt>
+      <_ShieldSt Condition="!$(Inv.Contains('forge'))">$(_DIM)—$(_RST)</_ShieldSt>
+      <_ScrollSt Condition="$(Inv.Contains('library'))">$(_GRN)learned$(_RST)</_ScrollSt>
+      <_ScrollSt Condition="!$(Inv.Contains('library'))">$(_DIM)—$(_RST)</_ScrollSt>
+      <_IronK Condition="$(Keys.Contains('key_iron'))">$(_GRN)✓$(_RST)</_IronK>
+      <_IronK Condition="!$(Keys.Contains('key_iron'))">$(_DIM)✗$(_RST)</_IronK>
+      <_GoldK Condition="$(Keys.Contains('key_gold'))">$(_GRN)✓$(_RST)</_GoldK>
+      <_GoldK Condition="!$(Keys.Contains('key_gold'))">$(_DIM)✗$(_RST)</_GoldK>
+    </PropertyGroup>
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ┌─── CHARACTER SHEET ──────────────────────────┐$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  $(_RED)❤️  HP:    $(HP) / $(MaxHP)$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  $(_YLW)⚔️  ATK:   $(TotATK)$(_RST) $(_DIM)(base $(ATK) + $(AtkB) equip)$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  $(_BLU)🛡️  DEF:   $(TotDEF)$(_RST) $(_DIM)(base $(DEF) + $(DefB) equip)$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  $(_MAG)⭐ XP:    $(XP)$(_RST)   $(_DIM)Level $(LVL)$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  📍 Room:  $(RN)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  📦 Turn:  $(Turns)   $(_DIM)Kills: $(_KC)$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ├─── EQUIPMENT ────────────────────────────────┤$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  🗡️  Enchanted Sword (+7 ATK)    $(_SwordSt)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  🛡️  Dwarven Shield (+5 DEF)     $(_ShieldSt)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  📜 Spell Scroll (25%% crit)    $(_ScrollSt)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ├─── KEYS ─────────────────────────────────────┤$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  │$(_RST)  🔑 Iron Key  $(_IronK)    🔑 Gold Key  $(_GoldK)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  └──────────────────────────────────────────────┘$(_RST)" />
+    <Message Importance="high" Text=" " />
+  </Target>
+
+  <!-- ═══════════════════ MAP ═══════════════════ -->
+  <Target Name="_ShowMap">
+    <PropertyGroup>
+      <!-- Mark current room -->
+      <_PE Condition="'$(CR)'=='entrance'">$(_BOLD)$(_GRN)</_PE>
+      <_PE Condition="'$(CR)'!='entrance'">$(_DIM)</_PE>
+      <_PG Condition="'$(CR)'=='guard_room'">$(_BOLD)$(_GRN)</_PG>
+      <_PG Condition="'$(CR)'!='guard_room'">$(_DIM)</_PG>
+      <_PH Condition="'$(CR)'=='hallway'">$(_BOLD)$(_GRN)</_PH>
+      <_PH Condition="'$(CR)'!='hallway'">$(_DIM)</_PH>
+      <_PA Condition="'$(CR)'=='armory'">$(_BOLD)$(_GRN)</_PA>
+      <_PA Condition="'$(CR)'!='armory'">$(_DIM)</_PA>
+      <_PC Condition="'$(CR)'=='crypt'">$(_BOLD)$(_GRN)</_PC>
+      <_PC Condition="'$(CR)'!='crypt'">$(_DIM)</_PC>
+      <_PX Condition="'$(CR)'=='great_hall'">$(_BOLD)$(_GRN)</_PX>
+      <_PX Condition="'$(CR)'!='great_hall'">$(_DIM)</_PX>
+      <_PL Condition="'$(CR)'=='library'">$(_BOLD)$(_GRN)</_PL>
+      <_PL Condition="'$(CR)'!='library'">$(_DIM)</_PL>
+      <_PV Condition="'$(CR)'=='caves'">$(_BOLD)$(_GRN)</_PV>
+      <_PV Condition="'$(CR)'!='caves'">$(_DIM)</_PV>
+      <_PF Condition="'$(CR)'=='forge'">$(_BOLD)$(_GRN)</_PF>
+      <_PF Condition="'$(CR)'!='forge'">$(_DIM)</_PF>
+      <_PU Condition="'$(CR)'=='underground_lake'">$(_BOLD)$(_GRN)</_PU>
+      <_PU Condition="'$(CR)'!='underground_lake'">$(_DIM)</_PU>
+      <_PB Condition="'$(CR)'=='tower_base'">$(_BOLD)$(_GRN)</_PB>
+      <_PB Condition="'$(CR)'!='tower_base'">$(_DIM)</_PB>
+      <_PT Condition="'$(CR)'=='throne'">$(_BOLD)$(_GRN)</_PT>
+      <_PT Condition="'$(CR)'!='throne'">$(_DIM)</_PT>
+      <_PR Condition="'$(CR)'=='treasure'">$(_BOLD)$(_GRN)</_PR>
+      <_PR Condition="'$(CR)'!='treasure'">$(_DIM)</_PR>
+    </PropertyGroup>
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ╔════════════ DUNGEON MAP ════════════╗$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)                                      $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  $(_DIM)🗼 Tower:$(_RST)                            $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)           $(_PT)[Throne]$(_RST)──$(_PR)[Treasure🔒]$(_RST)  $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)              │                       $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)           $(_PB)[Tower Base]$(_RST)              $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)              │                       $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  $(_DIM)🕳️ Caves:$(_RST)                           $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)           $(_PU)[Lake]$(_RST)                    $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)              │                       $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)           $(_PV)[Caves]$(_RST)──$(_PF)[Forge]$(_RST)          $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)              │                       $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  $(_DIM)🏚️ Dungeon:$(_RST)                         $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)           $(_PX)[Great Hall🔒]$(_RST)──$(_PL)[Library]$(_RST) $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)              │                       $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)  $(_PC)[Crypt]$(_RST)──$(_PH)[Hallway]$(_RST)──$(_PA)[Armory]$(_RST)     $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)              │                       $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)           $(_PE)[Entrance]$(_RST)──$(_PG)[Guard Rm]$(_RST)   $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ║$(_RST)                                      $(_BOLD)$(_CYN)║$(_RST)" />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ╚══════════════════════════════════════╝$(_RST)" />
+    <Message Importance="high" Text="  📍 You are in: $(_BOLD)$(RN)$(_RST)" />
+    <Message Importance="high" Text=" " />
+  </Target>
+
+  <!-- ═══════════════════ DEAD ═══════════════════ -->
+  <Target Name="_Dead">
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="$(_RED)$(_BOLD)  ☠️  YOU ARE DEAD$(_RST)" />
+    <Message Importance="high" Text="$(_DIM)  The dungeon claims another soul...$(_RST)" />
+    <Message Importance="high" Text="$(_DIM)  dotnet msbuild -t:New$(_RST)" />
+    <Message Importance="high" Text=" " />
+  </Target>
+
+  <!-- ═══════════════════ HELP ═══════════════════ -->
+  <Target Name="_ShowHelp">
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="$(_BOLD)$(_CYN)  ⚔️  MSBuild Dungeon — Commands$(_RST)" />
+    <Message Importance="high" Text="$(_DIM)  ═══════════════════════════════════════$(_RST)" />
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="  $(_BOLD)Movement:$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:North$(_RST)  $(_DIM)(or -t:N)$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:South$(_RST)  $(_DIM)(or -t:S)$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:East$(_RST)   $(_DIM)(or -t:E)$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:West$(_RST)   $(_DIM)(or -t:W)$(_RST)" />
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="  $(_BOLD)Actions:$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Look$(_RST)   $(_DIM)— describe room$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Fight$(_RST)  $(_DIM)— attack monster$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Rest$(_RST)   $(_DIM)— heal +30 HP (safe rooms)$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Take$(_RST)   $(_DIM)— pick up item$(_RST)" />
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="  $(_BOLD)Info:$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Status$(_RST) $(_DIM)— character sheet$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Map$(_RST)    $(_DIM)— dungeon map$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:Help$(_RST)   $(_DIM)— this screen$(_RST)" />
+    <Message Importance="high" Text="    $(_YLW)dotnet msbuild -t:New$(_RST)    $(_DIM)— start over$(_RST)" />
+    <Message Importance="high" Text=" " />
+    <Message Importance="high" Text="  $(_BOLD)Tips:$(_RST)" />
+    <Message Importance="high" Text="    $(_DIM)💡 Monsters block exits — kill to pass$(_RST)" />
+    <Message Importance="high" Text="    $(_DIM)💡 Some doors are locked — find keys$(_RST)" />
+    <Message Importance="high" Text="    $(_DIM)💡 Visit the Armory and Forge for gear$(_RST)" />
+    <Message Importance="high" Text="    $(_DIM)💡 The Library holds a powerful spell$(_RST)" />
+    <Message Importance="high" Text="    $(_DIM)💡 Goal: reach the Treasure Vault$(_RST)" />
+    <Message Importance="high" Text=" " />
+  </Target>
+
+</Project>
